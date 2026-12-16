@@ -4,15 +4,15 @@
 
 ## 1. 结论与数据边界
 
-已在隔离的 `fba_oj` Compose 项目、真实 MySQL 8.4、Redis 7.4、Celery 5.7、独立 Docker Judge 和真实 Chrome 浏览器上完成联调与实验。缓存开启后，在 16 并发、每轮 500 请求的对照中：
+已在隔离的 `fba_oj` Compose 项目、真实 MySQL 8.4、Redis 7.4、Celery 5.7、独立 Docker Judge 和真实 Chrome 浏览器上完成联调与实验。缓存开启后，在真实 APPS train 题目 `apps-train-1604` 的 16 并发、每轮 500 请求对照中：
 
-- 热点详情 QPS 提升 **37.5%**，平均延迟降低 **27.2%**，P99 降低 **27.4%**。
-- 不存在 ID 的空值防穿透场景 QPS 提升 **43.4%**，平均延迟降低 **30.3%**。
-- 80% 热点 + 20% 无效应答混合负载 QPS 提升 **44.7%**，P99 降低 **36.1%**。
+- 热点详情 QPS 提升 **26.7%**，平均延迟降低 **21.0%**，P99 降低 **23.9%**。
+- 不存在 ID 的空值防穿透场景 QPS 提升 **33.9%**，平均延迟降低 **25.3%**。
+- 80% 热点 + 20% 无效 ID 混合负载 QPS 提升 **30.8%**，P99 降低 **26.1%**。
 - 每请求的 `tasks` 表 SELECT 从 1 次降为 0 次（**100%**）；包含 JWT/RBAC 的全部 API SELECT 从 3 次降为 2 次（**33.3%**）。
 - 实测错误率均为 **0%**，缓存命中率在开启后为 **100%**。
 
-**APPS 数据边界：** 已执行 Hugging Face 流式导入，并分别从 Windows 与 WSL 请求 Hugging Face、GitHub 官方入口；当前网络均在 10 秒后超时，原始记录见 `results/apps_download_attempt.txt`。因此没有生成 `data/apps_problems.json`，本报告中的业务负载使用仓库已有的 8 道自编题和真实生成的提交/判题记录。这些数字只能称为“本项目真实 OJ 负载实测”，不能称为 APPS 100 题或官方 APPS 成绩。
+**APPS 数据边界：** Hugging Face 入口仍不可达后，改从 APPS 官方仓库 README 指向的 Berkeley 原始压缩包下载，得到 446,695,050 字节官方归档；随后导入 100 道 stdin/stdout 兼容候选题，共 996 个用例。100 道候选题均带 1–3 个官方参考解，经真实 Docker Judge 共执行 132 次解答尝试，**81 道 AC、19 道未接受**，没有基础设施异常。性能复测使用这 81 题子集中的真实提交 #46。该验证是本地有界裁判的适用性筛选，不是官方 APPS 分数，也不会公开分发原始 APPS 题目、答案或测试。
 
 ## 2. 环境和一致性控制
 
@@ -44,9 +44,9 @@
 - **内存**：Redis `INFO memory` 与 DB1 `DBSIZE`。Redis 的 `used_memory` 是整个进程值，含 DB0 Broker 和基础开销，不是单条缓存对象大小。
 - **异步完成 QPS**：从首批提交开始至最后一个终态被客户端观察，完成作业数除以该墙钟时间。它与提交接口 QPS 分开汇报。
 
-## 4. 缓存开关核心对照（16 并发）
+## 4. 自编题缓存开关基线（16 并发）
 
-正式运行：每轮 500 请求、3 轮、预热 30 次，取三轮均值。原始文件位于 `results/cache/{hot,missing,mixed}_{on,off}_c16_*`。
+此组是在 APPS 尚未下载时完成的对照，继续保留用于说明相同实现跨题目类型表现稳定。每轮 500 请求、3 轮、预热 30 次，取三轮均值。原始文件位于 `results/cache/{hot,missing,mixed}_{on,off}_c16_*`。
 
 | 负载 | 缓存 | QPS | 成功 QPS | 平均 ms | P95 ms | P99 ms | 错误率 | 命中率 | API SELECT | tasks SELECT |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -66,6 +66,27 @@
 | 混合 | +44.7% | 31.3% | 32.6% | 36.1% | 100% |
 
 缓存命中后仍需查询用户、角色和权限，所以全部 API SELECT 只下降 33.3%，而不是 100%。这是实际统计，未把鉴权 SQL 排除在总 SQL 之外。
+
+### 4.1 APPS 真实题目缓存复测
+
+APPS 官方数据导入并筛选出 81 道可接受题后，使用 `apps-train-1604` 的真实完成提交 #46（6/6 AC）重新执行完全相同的 16 并发、500 请求、3 轮、预热 30 配置。API、Worker、Judge 启动时使用同一个 `data/raw/apps_verified.json` catalog。原始文件：`results/apps_benchmark/cache/apps_{hot,missing,mixed}_{on,off}_c16_*`。
+
+| APPS 负载 | 缓存 | QPS | 成功 QPS | 平均 ms | P95 ms | P99 ms | 错误率 | 命中率 | API SELECT | tasks SELECT |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 热点 100% | 关 | 234.461 | 234.461 | 67.530 | 92.649 | 111.696 | 0% | 0% | 1500 | 500 |
+| 热点 100% | 开 | 297.067 | 297.067 | 53.365 | 75.345 | 84.974 | 0% | 100% | 1000 | 0 |
+| 无效 ID 100% | 关 | 229.969 | 229.969 | 68.990 | 97.924 | 113.020 | 0% | 0% | 1500 | 500 |
+| 无效 ID 100% | 开 | 308.025 | 308.025 | 51.518 | 71.293 | 83.021 | 0% | 100% | 1000 | 0 |
+| 80% 热点 + 20% 无效 | 关 | 232.733 | 232.733 | 68.075 | 93.121 | 109.668 | 0% | 0% | 1500 | 500 |
+| 80% 热点 + 20% 无效 | 开 | 304.339 | 304.339 | 52.073 | 73.051 | 81.059 | 0% | 100% | 1000 | 0 |
+
+| APPS 负载 | QPS 提升 | 平均延迟下降 | P95 下降 | P99 下降 | tasks SELECT 下降 |
+|---|---:|---:|---:|---:|---:|
+| 热点 | +26.7% | 21.0% | 18.7% | 23.9% | 100% |
+| 无效 ID | +33.9% | 25.3% | 27.2% | 26.5% | 100% |
+| 混合 | +30.8% | 23.5% | 21.6% | 26.1% | 100% |
+
+APPS 复测的缓存开启轮中，Redis `used_memory` 为 1,954,992–2,060,840 bytes，`used_memory_rss` 为 9,740,288 bytes，DB1 最大 2 个 key；命中率仍为 100%、错误率 0%、无淘汰。绝对性能低于自编 A+B，因为响应中的 APPS 题面/代码/结果载荷更大，但优化方向和 SQL 降幅一致。
 
 ## 5. 并发梯度
 
@@ -146,6 +167,8 @@ HTTP 提交只持久化并投递，因此可达到 66–90 QPS；真正 Judge �
 ## 10. 正确性、隔离、重复消费和权限
 
 - 自编题库 8/8 在真实 Docker Judge 中由参考解全部通过，共 3–4 个用例/题；见 `results/demo_catalog_validation.json`。这不是 APPS 成绩。
+- APPS 官方归档解压出 5,000 个 train 题目目录，导入前 100 道 stdin/stdout 兼容候选题，共 996 个用例；132 次真实参考解尝试得到 81 道 AC、19 道未接受，基础设施异常 0。见 `results/apps_validation.json`、`results/apps_validation_summary.json`。
+- 将 catalog 切换为同一份 81 题子集后，真实提交 #46（`apps-train-1604`）经 API → Redis → Celery → Judge → Docker → MySQL 完成，6/6 AC，事件完整，耗时约 4.12 秒。见 `results/apps_smoke_oj.json`。
 - Docker 实测 14 项通过，覆盖 AC/WA/RE/TLE/OLE、UID 65534、无网络、只读根文件系统、可写受限 tmpfs、CapEff=0、NoNewPrivs=1、无 Docker socket/宿主挂载、256 MiB 分配受内存限制、线程爆炸受 PID 限制、超时后容器清理。
 - 对提交 #44 同时发送 4 个重复 retry：4 个请求都确认投递，但 MySQL 只有一个 `succeeded` 终态事件，完整事件数为 created=1、queued=1、succeeded=1。实现允许重复计算，不宣称 exactly-once。
 - 账号 A 提交 #44 后，账号 B 查详情、查事件、retry 均为 404，B 的历史列表为空；A 可查详情和历史，管理员可通过 ID 查看。详见 `results/reliability/reliability_audit_final.json`。
@@ -167,6 +190,8 @@ HTTP 提交只持久化并投递，因此可达到 66–90 QPS；真正 Judge �
 
 - `results/cache/*_summary.json`：每轮 QPS、分位数、错误、缓存结果、Redis 前后快照、SQL。
 - `results/cache/*_requests.csv`：每个 HTTP 请求的延迟、状态、缓存结果和 SQL 头。
+- `results/apps_benchmark/cache/*`：真实 APPS 提交 #46 的缓存开关逐轮 JSON 和逐请求 CSV。
+- `results/apps_download_official.json`、`results/apps_validation.json`、`results/apps_validation_summary.json`、`results/apps_smoke_oj.json`：APPS 官方归档、100 题筛选、81 题通过及端到端验证证据。
 - `results/submit/*`：并发提交逐请求 CSV、汇总与逐 ID 终态。
 - `results/cache_controls/*`：锁与 TTL 对照。
 - `results/reliability/*`：Redis 故障恢复、重复消费、权限、缓存一致性、事务回滚。
@@ -177,14 +202,14 @@ HTTP 提交只持久化并投递，因此可达到 66–90 QPS；真正 Judge �
 
 ## 13. 可用于简历的 STAR 亮点
 
-1. **S**：OJ 详情查询在热点与无效 ID 场景反复访问 MySQL，并存在空值穿透风险。**T**：在保证鉴权与缓存一致性的前提下降低数据库压力。**A**：实现 Cache-Aside、正/负缓存、资源归属校验和可观测响应头，并在真实 MySQL/Redis 上做开关对照。**R**：16 并发 500 请求下，热点 QPS 提升 37.5%、平均延迟下降 27.2%，`tasks` SELECT 下降 100%，总 API SELECT 下降 33.3%。
+1. **S**：OJ 详情查询在热点与无效 ID 场景反复访问 MySQL，并存在空值穿透风险。**T**：在保证鉴权与缓存一致性的前提下降低数据库压力。**A**：实现 Cache-Aside、正/负缓存、资源归属校验和可观测响应头，并在真实 APPS 题、MySQL/Redis 上做 16 并发对照。**R**：热点 QPS 提升 26.7%、平均延迟下降 21.0%，混合 QPS 提升 30.8%，`tasks` SELECT 下降 100%，总 API SELECT 下降 33.3%。
 2. **S**：重复投递、Redis 中断可能导致重复结果或状态不明。**T**：保证同一 dispatch 只落一次终态并支持恢复。**A**：使用条件更新、持久化原 dispatch ID、终态唯一事件和缓存主动失效；实际停机 Redis 后再恢复。**R**：4 个并发重复消息只产生 1 个 succeeded 事件；Redis 中断时查询回源 MySQL、提交不丢 ID，恢复后原 ID 重试约 2.2 秒 AC。
 3. **S**：集中提交时同步 Docker 判题会阻塞 HTTP。**T**：实现提交与判题解耦，并选择不夸大性能的指标。**A**：Celery 晚确认、Worker/Judge 并发对齐、每用例独立受限容器，分别测提交 QPS 与端到端完成 QPS。**R**：真实链路完成 36/36 提交、36/36 AC；HTTP 提交达 90.3 QPS，2 并发 Docker Judge 端到端稳定约 1.10 作业/秒。
 4. **S**：缓存击穿、同步过期和 Redis 故障需要可量化取舍。**T**：评估锁、TTL 抖动与降级，而不是只增加配置。**A**：实现可选互斥锁和只增加不缩短的 TTL 抖动，记录命中率、内存、SQL 与故障行为。**R**：64 并发冷读时 `tasks SELECT` 从平均 2.67 降到 1、QPS +10.5%；TTL 极差由 0 增至 3 秒；根据实测将锁默认关闭、抖动默认开启。
 
 ## 14. 已知不足
 
-- APPS 因当前外网超时未能下载，尚无 100 道真实 APPS 导入/验证结果；必须在可访问官方数据的网络中继续执行 `RUNBOOK.md` 的 APPS 步骤。
+- APPS 已导入 100 道候选并实测 81 道适用，但 19 道在本项目固定输出比较与执行边界下未接受；这些题应继续人工审查，不能计入可用题集。当前没有对 APPS 全部 5,000 train 题或 test split 执行批量验证，81/100 也不是官方 APPS 分数。
 - 单机 2C Worker/Judge 的数据不能外推到集群；Docker 沙箱仍是本地教学隔离，不是面向公网多租户的生产安全边界。
 - 重复消费只保证终态事件唯一，不保证昂贵判题只运行一次；若需要可声明 claim/lease。
 - Cache-Aside 的 DB 提交与 Redis 失效之间仍存在极小窗口，只能由短 TTL 限制，不是强一致。

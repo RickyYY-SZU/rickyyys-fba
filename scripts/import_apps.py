@@ -5,15 +5,22 @@ from pathlib import Path
 from app.oj_catalog import load_catalog, MAX_OUTPUT, MAX_CASES
 
 
-def convert(pid, desc, io, difficulty, source):
-    if not isinstance(io, dict) or io.get('fn_name') or not isinstance(desc, str) or not 1 <= len(desc) <= 40000:
-        return None
+def stdin_stdout_compatible(io):
+    if not isinstance(io, dict) or io.get('fn_name'):
+        return False
     ins, outs = io.get('inputs'), io.get('outputs')
     if not isinstance(ins, list) or not isinstance(outs, list) or len(ins) != len(outs) or len(ins) < 2:
-        return None
+        return False
     cases = list(zip(ins[:MAX_CASES], outs[:MAX_CASES]))
-    if not all(isinstance(i,str) and isinstance(o,str) and max(len(i.encode()), len(o.encode()))<=MAX_OUTPUT for i,o in cases):
+    return all(isinstance(i, str) and isinstance(o, str)
+               and max(len(i.encode()), len(o.encode())) <= MAX_OUTPUT for i, o in cases)
+
+
+def convert(pid, desc, io, difficulty, source):
+    if not stdin_stdout_compatible(io) or not isinstance(desc, str) or not 1 <= len(desc) <= 40000:
         return None
+    ins, outs = io['inputs'], io['outputs']
+    cases = list(zip(ins[:MAX_CASES], outs[:MAX_CASES]))
     tests = [{'input': i, 'output': o} for i,o in cases]
     return {'id':pid,'title':f'APPS {pid}', 'description':desc,'difficulty':str(difficulty)[:32] or 'Dataset',
             'examples':tests[:1],'tests':tests,'source':source}
@@ -35,6 +42,7 @@ def records(source, split):
             try:
                 if (d/'starter_code.py').exists() and (d/'starter_code.py').read_text().strip(): continue
                 io=json.loads((d/'input_output.json').read_text());desc=(d/'question.txt').read_text()
+                if not stdin_stdout_compatible(io) or not 1 <= len(desc) <= 40000: continue
                 meta=json.loads((d/'metadata.json').read_text()) if (d/'metadata.json').exists() else {}
                 sols=json.loads((d/'solutions.json').read_text()) if (d/'solutions.json').exists() else []
                 yield f'apps-{split}-{d.name}',desc,io,meta.get('difficulty','Dataset'),f'APPS/{split}/{d.name}',sols

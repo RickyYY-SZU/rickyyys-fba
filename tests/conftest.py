@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 _temp = tempfile.TemporaryDirectory(prefix='fba-lite-test-')
 os.environ['DATABASE_URL'] = f'sqlite:///{Path(_temp.name) / "test.db"}'
 os.environ['JWT_SECRET'] = 'test-only-secret-' + 'x' * 48
+os.environ['OJ_CATALOG_PATH'] = str(Path(__file__).resolve().parents[1] / 'data/oj_problems.json')
 
 from app.bootstrap import initialize
 from app.core.database import Base, engine

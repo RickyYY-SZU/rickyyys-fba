@@ -17,12 +17,15 @@
 - 使用全新 Compose project `fba_oj`、独立 MySQL/Redis 卷、WSL Python 3.12、真实 Docker 判题。
 - 真实 `HTTP → Redis Broker → Celery → Judge HTTP → Docker → MySQL → Redis Cache` 冒烟：提交 #1，3/3 AC，事件 `created/queued/succeeded`，观察耗时约 3.06 秒。见 `results/smoke_oj_baseline.json`。
 - 自编题库 8/8 在真实沙箱中用参考解通过，共 25 个用例；不是 APPS 成绩。见 `results/demo_catalog_validation.json`。
+- APPS 官方 Berkeley 归档已下载并解压出 5,000 个 train 题目目录；导入 100 道 stdin/stdout 兼容候选题，共 996 个用例。132 次官方参考解尝试得到 **81 道 AC、19 道未接受**，无基础设施错误；81 题子集已用于 API、Worker、Judge 同一 catalog 的端到端验证。
+- APPS `apps-train-1604` 真实提交 #46 完成 6/6 AC，事件为 `created/queued/succeeded`，耗时约 4.12 秒。见 `results/apps_smoke_oj.json`。
 - 异步集中提交共 36 个真实提交、108 次用例容器执行，36/36 AC、0 基础设施失败。原始文件在 `results/submit/`。
 
 ### 性能与缓存
 
 - 热点、无效 ID、80/20 混合负载均完成缓存关/开对照、三轮重复和逐请求 CSV 保存。
 - 16 并发 500 请求：热点 QPS +37.5%，无效 ID +43.4%，混合 +44.7%；错误率均为 0%，开启后命中率 100%。
+- 使用真实 APPS 提交 #46 复测同一配置：热点 QPS +26.7%、平均延迟 -21.0%，无效 ID QPS +33.9%，混合 QPS +30.8%；命中率 100%、错误率 0%、`tasks` SELECT -100%。原始文件在 `results/apps_benchmark/cache/`。
 - 完成 1/8/16/32/64 并发热点梯度。
 - 互斥锁与 TTL 抖动完成真实 Redis 对照；综合考虑后锁保留为可选默认关闭，TTL 抖动默认开启。
 - 完整数字和计算方法见 `BENCHMARK_OJ_REPORT.md` 及 `results/cache/`、`results/cache_controls/`。
@@ -55,6 +58,6 @@
 
 ## 未完成项与环境限制
 
-- **APPS 未下载成功**。Hugging Face 流式导入和 Windows/WSL 对 Hugging Face、GitHub 官方入口的请求均超时，日志见 `results/apps_download_attempt.txt`。因此没有伪造 `data/apps_problems.json`，也没有宣称完成 100 道 APPS 导入或官方 APPS 成绩。网络可用后按 `RUNBOOK.md` 执行即可。
+- APPS 已成功从官方 Berkeley 归档导入并实测 100 道客户端 I/O 兼容候选题，但其中 19 道在当前严格输出比较/执行边界下未接受，应人工审查或排除；81 道通过是本项目适用性筛选，不是官方 APPS 分数。当前未批量验证全部 5,000 道 train 或 test split。
 - 已知不足：重复消息允许重复计算昂贵 Docker 判题，只保证终态数据库更新与终态事件唯一；缓存仍是 Cache-Aside，不是强一致；本地 Docker 沙箱不是公网多租户生产级隔离；未做长时间 soak、Redis Cluster 或大规模 APPS 分布测试。
 - 未推送 GitHub，未删除旧历史数据。

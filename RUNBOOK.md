@@ -110,15 +110,31 @@ python -m scripts.audit_oj_reliability --out results/reliability/reliability_aud
 
 ## 5. APPS 导入与验证
 
-在能够访问 Hugging Face 的网络：
+推荐从 APPS 官方仓库 README 指向的 Berkeley 原始归档下载。压缩包约 446 MB，解压后仅保留 train 目录即可：
+
+```bash
+curl -L --fail --retry 3 -o /tmp/APPS.tar.gz \
+  https://people.eecs.berkeley.edu/~hendrycks/APPS.tar.gz
+mkdir -p data/raw/apps
+tar -xzf /tmp/APPS.tar.gz -C data/raw/apps --strip-components=2 APPS/train
+.venv/bin/python -m scripts.import_apps data/raw/apps --split train --limit 100
+```
+
+也可以使用 Hugging Face streaming：
 
 ```bash
 .venv/bin/python -m scripts.import_apps hf --split train --limit 100
+```
+
+随后用独立 Docker Judge 验证候选参考解。`--workers 2` 应与 Judge 并发槽一致：
+
+```bash
 .venv/bin/python -m scripts.verify_catalog \
   --catalog data/apps_problems.json \
   --refs data/raw/apps_reference_solutions.json \
   --accepted-catalog data/raw/apps_verified.json \
-  --out results/apps_validation.json
+  --out results/apps_validation.json \
+  --workers 2
 ```
 
 只把 `verdict=AC` 且通过人工适用性审核的题目用于演示。切换 `OJ_CATALOG_PATH` 后必须同时重启 API 与 Judge；切换到已验证子集前，确认没有使用旧 catalog 的未完成任务。相关文件已被 `.gitignore` 排除，没有把握时不要公开分发。
