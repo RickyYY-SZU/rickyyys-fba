@@ -12,7 +12,9 @@ os.environ['JWT_SECRET'] = 'test-only-secret-' + 'x' * 48
 
 from app.bootstrap import initialize
 from app.core.database import Base, engine
-from app.main import app
+from app.main import create_app
+
+app = create_app(legacy=True)
 
 
 @pytest.fixture
@@ -48,6 +50,7 @@ class MemoryRedis:
 
     def __init__(self):
         self.values = {}
+        self.locks = {}
         self.now = 0
 
     def get(self, key):
@@ -57,8 +60,13 @@ class MemoryRedis:
         self.values.pop(key, None)
         return None
 
-    def set(self, key, value, *, ex):
-        self.values[key] = (value, self.now + ex)
+    def set(self, key, value, *, ex=None, nx=False, px=None):
+        if nx and key in self.locks:
+            return None
+        if px is not None:
+            self.locks[key] = (value, self.now + px / 1000)
+        else:
+            self.values[key] = (value, self.now + ex)
         return True
 
     def delete(self, key):
@@ -67,10 +75,19 @@ class MemoryRedis:
     def ttl(self, key):
         return self.values[key][1] - self.now if self.get(key) is not None else -2
 
+    def eval(self, script, numkeys, key, token):
+        item = self.locks.get(key)
+        if item is not None and item[0] == token and item[1] > self.now:
+            self.locks.pop(key)
+            return 1
+        return 0
+
 
 @pytest.fixture(autouse=True)
 def redis_cache(monkeypatch):
     from app.core import cache
+    from app.core.config import settings
+    monkeypatch.setattr(settings, 'task_cache_ttl_jitter_pct', 0)
     fake = MemoryRedis()
     monkeypatch.setattr(cache, '_client', lambda: fake)
     return fake

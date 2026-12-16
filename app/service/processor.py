@@ -3,6 +3,8 @@ import logging
 from app.core import cache
 from app.core.database import SessionLocal
 from app.crud import tasks
+from app.oj_catalog import PREFIX
+from app.service.oj_client import judge_submission
 
 
 logger = logging.getLogger(__name__)
@@ -21,11 +23,11 @@ def process_task(task_id: int, dispatch_id: str) -> str:
             return 'ignored'
         text = task.text
     try:
-        result = analyze_text(text)
+        result = judge_submission(text) if text.startswith(PREFIX) else analyze_text(text)
         status = 'succeeded'
     except Exception:
         logger.exception('processing failed task_id=%s', task_id)
-        result = {'error': '文本处理失败'}
+        result = {'error': '判题服务暂不可用' if text.startswith(PREFIX) else '文本处理失败'}
         status = 'failed'
     with SessionLocal.begin() as db:
         # 条件更新：同一执行ID即使被重复消费，也只有一次能提交最终结果。

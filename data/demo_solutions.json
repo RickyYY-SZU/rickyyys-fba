@@ -1,0 +1,10 @@
+{
+  "sum-two": "a,b=map(int,input().split());print(a+b)",
+  "reverse": "print(input()[::-1])",
+  "max-number": "n=int(input());print(max(map(int,input().split())))",
+  "even-odd": "print(\"EVEN\" if int(input())%2==0 else \"ODD\")",
+  "digit-sum": "print(sum(map(int,input().strip())))",
+  "sort-array": "n=int(input());print(*sorted(map(int,input().split())))",
+  "balanced-parentheses": "s=input().strip()\nb=0\nfor c in s:\n    b += 1 if c=='(' else -1\n    if b<0:\n        print('NO');break\nelse:\n    print('YES' if b==0 else 'NO')",
+  "range-sum": "n,q=map(int,input().split())\np=[0]\nfor x in map(int,input().split()):p.append(p[-1]+x)\nfor _ in range(q):\n    l,r=map(int,input().split());print(p[r]-p[l-1])"
+}

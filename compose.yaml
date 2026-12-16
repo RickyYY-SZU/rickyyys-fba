@@ -2,7 +2,7 @@ services:
   mysql:
     image: mysql:8.4
     environment:
-      MYSQL_DATABASE: fba_lite
+      MYSQL_DATABASE: fba_oj
       MYSQL_USER: fba
       MYSQL_PASSWORD: fba_local_password
       MYSQL_ROOT_PASSWORD: root_local_password

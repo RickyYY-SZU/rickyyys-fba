@@ -1,39 +1,60 @@
-# 交付验证报告
+# 本次交付验证报告
 
-实际执行：`python -m pytest -q`，结果 `9 passed in 4.08s`（Python 3.13.5，FastAPI 0.128.2，SQLAlchemy 2.0.50，PyJWT 2.13.0）。另执行 `python -m compileall -q app tests scripts`，无语法错误。
+验证日期：2026-12-16。下列结果来自本轮真实运行；旧历史实验未计入。
 
-| 测试 | 结果 |
-|---|---|
-| JWT 登录、无效/过期 Token、密码哈希 | PASS |
-| RBAC 与跨用户资源权限 | PASS |
-| 任务 CRUD 与事件记录 | PASS |
-| 事务异常回滚 | PASS |
-| 模拟消息发布、重复消费幂等性 | PASS |
-| 模拟发布失败及重新投递 | PASS |
-| 失败任务重新执行、旧执行 ID 拦截 | PASS |
-| 请求中间件与参数验证 | PASS |
-| 两线程模拟同一消息并发执行，只写一次终态 | PASS |
+## 已通过
 
-边界：测试使用临时 SQLite 和发布函数替身，直接调用实际任务处理逻辑。环境未安装 Celery、PyMySQL，也没有可用 Docker / MySQL / Redis 服务；尝试安装依赖未成功，因此没有完成真实 Broker、Celery Worker、MySQL 联调。交付代码已编译检查，但不等于运行过真实 Worker。解压后按照 README 启动服务，执行 `python scripts/smoke.py` 完成真实链路验证。没有进行生产安全审计或压力测试。
+### 自动化测试
 
-## 网页 Demo 增量验证
+- `python -m pytest -q`：**31 passed, 14 skipped**。14 个跳过项是显式 opt-in 的 Docker 测试，不是失败。
+- `RUN_DOCKER_JUDGE_TESTS=1 python -m pytest tests/test_docker_judge.py -q`：**14 passed**。
+- Docker 用例覆盖 AC、WA、RE、TLE、OLE、非 root UID 65534、无网络、只读根文件系统、受限可写 tmpfs、零 capabilities、NoNewPrivs、无 Docker socket/宿主挂载、内存限制、PID 限制和超时容器清理。
+- 新增缓存回归：TTL 抖动边界、冷缺失合并、同步端点返回 `X-Cache-Status` 不回传丢失。
+- 原始输出：`results/pytest_full.txt`、`results/pytest_docker.txt`。
 
-实际执行 `python -m pytest -q`：**10 passed in 4.36s**（原有 9 项 + 静态页面和 API 路由共存测试）；`node --check app/static/app.js` 与 Python compileall 均通过。
+### 真实服务与链路
 
-另用 Chromium / Playwright 对实际 HTML、CSS、JS 做交互验证：错误密码、正常登录、创建任务、提交执行、轮询结果、事件显示、修改名称、管理员创建普通用户、退出切换用户、资源隔离、删除、390px 窄屏页面无横向溢出，未发现未捕获 JS 异常。由于当前浏览器环境禁止直接访问本地 HTTP，浏览器测试将 fetch 转接到 FastAPI TestClient，使用临时 SQLite，并以延迟调用实际 Processor 的方式替代消息发布。未验证真实浏览器网络传输及 Redis/Celery/MySQL 联调，需在本地按 README 完成。预览截图来自该隔离浏览器测试，并非生产运行截图。
+- 使用全新 Compose project `fba_oj`、独立 MySQL/Redis 卷、WSL Python 3.12、真实 Docker 判题。
+- 真实 `HTTP → Redis Broker → Celery → Judge HTTP → Docker → MySQL → Redis Cache` 冒烟：提交 #1，3/3 AC，事件 `created/queued/succeeded`，观察耗时约 3.06 秒。见 `results/smoke_oj_baseline.json`。
+- 自编题库 8/8 在真实沙箱中用参考解通过，共 25 个用例；不是 APPS 成绩。见 `results/demo_catalog_validation.json`。
+- 异步集中提交共 36 个真实提交、108 次用例容器执行，36/36 AC、0 基础设施失败。原始文件在 `results/submit/`。
 
+### 性能与缓存
 
-## Redis 缓存增量验证（本版）
+- 热点、无效 ID、80/20 混合负载均完成缓存关/开对照、三轮重复和逐请求 CSV 保存。
+- 16 并发 500 请求：热点 QPS +37.5%，无效 ID +43.4%，混合 +44.7%；错误率均为 0%，开启后命中率 100%。
+- 完成 1/8/16/32/64 并发热点梯度。
+- 互斥锁与 TTL 抖动完成真实 Redis 对照；综合考虑后锁保留为可选默认关闭，TTL 抖动默认开启。
+- 完整数字和计算方法见 `BENCHMARK_OJ_REPORT.md` 及 `results/cache/`、`results/cache_controls/`。
 
-实际执行 `python -m pytest -q`：**16 passed in 6.22s**。新增 6 项：
+### 故障、一致性与权限
 
-| 测试 | 结果 |
-|---|---|
-| 同一不存在任务连续五次查询，只调用一次真实任务 DAO；空值 TTL 过期后重新查询 | PASS |
-| 正常数据缓存、TTL、冷热缓存越权校验、不污染共享空值 | PASS |
-| 创建（清除预先缓存的空值）、更新、删除后缓存失效 | PASS |
-| 提交异步任务与 Worker 终态后缓存失效，排队中不缓存 | PASS |
-| Redis 不可用时 CRUD 回退数据库 | PASS |
-| 数据库事务回滚后原有缓存不被删除 | PASS |
+- 实际停止 Redis：已完成详情从 MySQL 回源返回 200；新提交先落库并返回 `dispatch_confirmed=false`；恢复后原 ID 重试确认并 AC。
+- 对同一提交并发发送 4 次重复 retry：终态事件只有 1 次 `succeeded`，总事件仍为 created=1、queued=1、succeeded=1。
+- 双普通账号交叉访问详情、事件、retry 均为 404，历史列表不泄露；管理员可按 ID 查看。
+- API、MySQL、Redis 的终态 status/result/owner 一致。
+- 真实 InnoDB 双写后主动抛错，Task 与 TaskEvent 计数均回滚。
+- 原始记录：`results/reliability/`。
 
-测试运行真实 FastAPI 与 SQLite，Redis 由内存替身模拟 get/set/delete/TTL；Celery 仍由原发布替身和实际 Processor 验证。未安装 redis-py（尝试安装未成功），无 Redis/MySQL/Docker 服务，未做真实 Redis 网络联调、真实 Celery Worker 联调或压测。本版未重新做浏览器交互测试，前端资源未修改。新增 `python -m scripts.cache_smoke` 可在本地验证真实 Redis 连接、TTL、缓存更新和重复 404；原 smoke 脚本用于验证 Worker。缓存不提供强一致性或全量随机 ID 攻击防护。
+### 浏览器联调
+
+- Chrome 159 真实完成登录、题库、选题、提交、轮询 AC、历史列表和详情查看。
+- 最终审计控制台错误 0、页面异常 0、失败请求 0、4xx/5xx 资源 0。
+- 截图：`results/screenshots/01-problem-library.png`、`02-accepted-submission.png`、`03-history-detail.png`。
+- 机器可读结果：`results/browser_audit.json`。
+
+## 本轮发现并修复
+
+1. `X-Cache-Status` 最初始终为 `none`：缓存结果写在 ContextVar 中，FastAPI 同步端点线程的 set 不会回传异步中间件。改为共享每请求可变统计字典，并新增回归测试。
+2. 浏览器真实访问产生 `/favicon.ico` 404。增加无内容 favicon 响应，下一轮浏览器审计确认零错误。
+3. 增加可选 Redis 互斥锁和只增加、不缩短 TTL 的抖动，并做真实对照；根据结果锁默认关闭、抖动默认开启。
+4. 压测脚本补充 HTTP 缓存结果、逐轮 Redis 命中/内存快照、SQL 总数与 tasks 数、异步终态与完成 QPS，避免用提交 QPS 冒充判题吞吐。
+5. 首次 Docker 测试全部退出 125，原因是 Windows Docker 与 WSL Docker 是两套 Engine。把相同镜像加载到 WSL Engine 后，14 项真实隔离测试全部通过。
+
+失败轮和诊断数据保存在 `results/diagnostics/`，未混入正式数值。
+
+## 未完成项与环境限制
+
+- **APPS 未下载成功**。Hugging Face 流式导入和 Windows/WSL 对 Hugging Face、GitHub 官方入口的请求均超时，日志见 `results/apps_download_attempt.txt`。因此没有伪造 `data/apps_problems.json`，也没有宣称完成 100 道 APPS 导入或官方 APPS 成绩。网络可用后按 `RUNBOOK.md` 执行即可。
+- 已知不足：重复消息允许重复计算昂贵 Docker 判题，只保证终态数据库更新与终态事件唯一；缓存仍是 Cache-Aside，不是强一致；本地 Docker 沙箱不是公网多租户生产级隔离；未做长时间 soak、Redis Cluster 或大规模 APPS 分布测试。
+- 未推送 GitHub，未删除旧历史数据。

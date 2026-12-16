@@ -1,183 +1,120 @@
-# rickyyys-fba · 异步任务管理后端
+# FBA Online Judge · 在线编程评测平台
 
-面向 Python 后端实习 / 校招的精简实战。参考 [FastAPI Best Architecture](https://github.com/fastapi-practices/fastapi-best-architecture) 的分层思想独立编写，不是原项目的完整 fork。仅用一个文本分析业务串起 **三层架构、数据库事务、JWT、RBAC、中间件、Celery**，并保留已学的 **Redis 业务缓存（防缓存穿透）**。附带原生 HTML/CSS/JavaScript 演示管理台（无需 Node.js）；不含 LLM、RAG、插件、微服务、监控平台或复杂框架封装。
+基于 FastAPI + Redis 的轻量级 OJ（类似 LeetCode / 洛谷的标准输入输出刷题流程）。面向在线编程练习与集中代码提交，提供题库检索、Python 3 代码提交、异步判题、结果查询、个人提交历史和执行事件。重点解决耗时判题阻塞 HTTP 请求、评测结果反复读取和异步任务重复落库。此版本为本地教学与求职展示项目，不是生产级公共代码执行服务。
 
-## 1. 六个核心知识点与 Redis 缓存落在哪里
-
-| 知识点 | 主要文件 | 可讲的工程点 |
-|---|---|---|
-| 三层架构 | `app/api/tasks.py` → `app/service/tasks.py` → `app/crud/tasks.py` | 接口、业务规则、数据访问分离 |
-| 数据库事务 | `app/service/tasks.py` | 任务 + 事件一起写入，失败一起回滚 |
-| JWT | `app/core/security.py`、`app/api/deps.py` | 密码哈希、签名、过期校验 |
-| RBAC | `app/models.py`、`app/api/deps.py` | 用户 → 角色 → 权限，另加资源归属判断 |
-| 中间件 | `app/core/middleware.py` | Request ID、耗时、状态码、统一兜底 |
-| Celery | `app/worker.py`、`app/service/processor.py` | Redis Broker、后台执行、有限重试、条件更新防重复落库 |
-| Redis 缓存 | `app/core/cache.py`、`app/service/tasks.py:get` | Cache Aside、TTL、空值缓存、防缓存穿透 |
+## 1. 业务与架构
 
 ```mermaid
 flowchart LR
-    A[HTTP / Swagger] --> M[请求日志中间件]
-    M --> J[JWT + RBAC]
-    J --> B[API]
-    B --> S[Service]
-    S -->|详情查询| K[(Redis 缓存 DB 1)]
-    S --> C[CRUD]
-    C --> D[(MySQL)]
-    S -->|事务提交后发布| R[(Redis Broker)]
-    R --> W[Celery Worker]
-    W --> P[Processor]
-    P --> C
+    Browser[题库 / 编辑器 / 提交历史] --> API[FastAPI + JWT/RBAC]
+    API --> DB[(MySQL: Task / TaskEvent)]
+    API --> Cache[(Redis: 终态缓存 / 空值缓存)]
+    API --> Queue[(Redis: Celery Broker)]
+    Queue --> Worker[Celery Worker]
+    Worker --> Judge[本地独立 Judge HTTP 服务]
+    Judge --> Sandbox[每用例独立 Docker 容器]
+    Worker --> DB
+    Worker --> Cache
 ```
 
-## 2. 启动（Python 3.11+，推荐 3.12）
+- 复用原仓库 API-Service-CRUD、MySQL、Redis、Celery、JWT/RBAC、SQLAlchemy 条件更新与事务；不需要迁移旧表结构。建议使用新的 `fba_oj` 数据库，避免混入旧实验记录。
+- 题库是服务端只读 JSON，支持分页和搜索；导入后的 APPS 题目可切换。仅公开题面和选定示例，不公开完整测试用例或参考答案。题库管理当前通过本地导入脚本，不提供网页 CRUD。
+- 每次提交保存不可变代码、题目 ID、题库内容 SHA-256、语言及状态。为复用原表，结构化提交载荷存于 `tasks.text`，结果存于 `tasks.result`；`TaskEvent` 保存创建、排队、终态事件。旧通用任务路由默认不暴露，旧逻辑保留作回归测试。
+- HTTP 提交先落库再发布消息，响应不等待 Docker 判题；消息发布未确认仍返回原提交 ID，可重新投递。数据库与消息队列并非一个原子事务，未实现事务 Outbox/自动补偿扫描。
+- `created/queued/succeeded/failed` 表示系统任务状态；AC/WA/RE/TLE/OLE 表示业务判题结论。`succeeded` 不等于代码正确。系统失败可重试，已完成提交不可修改或重新判题。重复投递允许重复计算，条件更新确保同一个 dispatch ID 只提交一次最终结果及事件，不是 exactly-once 执行。
+- 详情采用 Cache Aside，已完成且不可变的 OJ 记录可缓存；未完成/系统失败的记录不缓存。不存在 ID 用空值缓存和短 TTL；所有缓存命中仍校验资源归属。Redis 故障时回源 MySQL。写事务后主动失效，不承诺强一致性；负缓存并发回填等窗口仍受 TTL 约束。每套数据库使用独立缓存命名空间。
+- 用户只能查看个人提交历史；管理员可通过已知 ID 检查其他提交。账号仍由管理员创建（Swagger `/docs` 的 `/api/v1/users`），没有开放注册。仅 Python 3、标准输入输出、固定输出比较；无 LeetCode 函数式判题、比赛、排行榜、特殊判题、多语言支持。
 
-在解压后的 `rickyyys-fba` 根目录执行。需要 Python、Docker Desktop 或 Docker Compose v2。数据库、Redis 由 Docker 运行；API、Worker 分别用两个本地终端启动。
+## 2. 本地启动（Linux / WSL2 推荐）
 
-### 第一步：安装依赖并配置
+要求 Python 3.10+、Docker Engine/Desktop（WSL integration）、Docker Compose v2。以下命令均在仓库根目录执行。API、Worker、Judge 运行于同一个本地 Linux/WSL 环境；Compose 只启动 MySQL/Redis。请勿开放给不可信外部用户。
 
 ```bash
 python -m venv .venv
-```
-
-激活虚拟环境：macOS/Linux `source .venv/bin/activate`；Windows PowerShell `.\.venv\Scripts\Activate.ps1`。
-
-```bash
-python -m pip install -r requirements.txt
-```
-
-将 `.env.example` 复制为 `.env`（macOS/Linux: `cp .env.example .env`；PowerShell: `Copy-Item .env.example .env`）。生成随机 JWT 密钥：
-
-```bash
-python -c "import secrets; print(secrets.token_hex(32))"
-```
-
-把输出替换 `.env` 中的 `CHANGE_ME`。不要把 `.env` 提交到 Git。其余默认值用于本地教学。
-
-### 第二步：启动数据库和 Redis
-
-```bash
-docker compose up -d --wait
+source .venv/bin/activate
+pip install -r requirements-dev.txt
+cp .env.example .env
+# 生成两个独立随机密钥并写入 .env（首次设置，不覆盖已有 .env）
+python - <<'PY'
+from pathlib import Path
+from secrets import token_urlsafe
+p=Path('.env'); s=p.read_text()
+for key in ['JWT_SECRET','OJ_JUDGE_TOKEN']:
+    s=s.replace(key+'=CHANGE_ME',key+'='+token_urlsafe(48))
+p.write_text(s)
+PY
+# 检查 3307、6380、8091、8000 端口无冲突。
+# 建议新 Compose 项目名，避免与旧 fba_lite 数据卷混用。
+docker compose -p fba_oj up -d --wait
+docker pull python:3.12-slim
 python -m app.bootstrap
 ```
 
-初始化脚本建表、写入角色权限，并提示你设置 admin 密码；不会删除旧数据，也不会重置已存在管理员的密码。容器映射到本机 3307、6380，以减少与原有 MySQL/Redis 冲突。若使用你已有的服务，修改 `.env` 连接地址即可。
-
-可选轻量模式：把 `.env` 的 `DATABASE_URL` 改成 `sqlite:///./fba_lite.db`，只执行 `docker compose up -d redis`，然后 `python -m app.bootstrap`。SQLite 仅建议用于快速体验/测试；正式展示推荐 MySQL。切换数据库后需重新初始化。API 和 Worker 必须使用同一数据库、同一 Broker、同一 Redis 缓存地址、同一项目目录。旧版升级时在 `.env` 补充 `REDIS_CACHE_URL=redis://127.0.0.1:6380/1`（默认已提供）、`TASK_CACHE_TTL=120`、`TASK_EMPTY_TTL=60`；无需新容器或改表。若之前使用自定义 Redis 地址，请同步修改缓存连接地址。
-
-### 第三步：启动 API
-
-终端 A（虚拟环境已激活）：
+初始化会提示设置管理员 admin 的密码；已有账号不重置。三个终端分别激活 `.venv` 后运行：
 
 ```bash
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+# 终端 1：独立 Judge，默认只监听本地回环地址
+python -m scripts.oj_judge --concurrency 2
+```
+```bash
+# 终端 2：异步 Worker（并发不超过 Judge 并发）
+celery -A app.worker:celery_app worker --loglevel=INFO --concurrency=2
+```
+```bash
+# 终端 3：API + 前端
+uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-打开 http://127.0.0.1:8000/ 进入网页管理台，或 http://127.0.0.1:8000/docs 查看 Swagger。
-
-### 第四步：启动 Celery Worker
-
-终端 B（同一个项目根目录、同样激活虚拟环境）：
-
-```bash
-python -m celery -A app.worker:celery_app worker -l INFO --pool=solo
+浏览器访问 http://127.0.0.1:8000，登录管理员，选择 A + B，输入：
+```python
+a, b = map(int, input().split())
+print(a + b)
 ```
+提交后应出现 AC，测试用例 3/3；历史页面可查看原始代码和执行事件。该结果是预期，不是本交付环境真实 Docker 执行记录。API 文档：http://127.0.0.1:8000/docs 。`/health` 仅表示 HTTP 进程存活。
 
-`solo` 为跨平台的本地演示方式。Linux/macOS 可改为 `--pool=prefork --concurrency=2`（需支持 prefork）。不要把这两种方式混为实际性能测试。Windows 上 Celery 没有官方完整支持；如本地 Worker 异常，推荐在 WSL2/Linux 中运行完整项目。
+关闭服务：先停止 API/Worker/Judge，再 `docker compose -p fba_oj down`（不删除数据卷）。不要在运行判题时更改题库。首次启动建议在无敏感文件的专用开发 VM/WSL 实例使用；Docker 进程应采用受限账户或 rootless 模式并保持安全更新。
 
-## 3. 网页 Demo（推荐用于面试展示）
+## 3. API
 
-API 和 Worker 启动后，浏览器打开 **http://127.0.0.1:8000/**，用初始化时设置的 `admin` 密码登录。
+| 方法 | 路径（/api/v1） | 说明 |
+|---|---|---|
+| POST | /auth/login | JWT 登录 |
+| GET | /auth/me | 当前角色与权限 |
+| POST | /users | 管理员创建用户 |
+| GET | /problems?offset=0&limit=20&q= | 公开题库分页 |
+| GET | /problems/{id} | 题面、公开示例、版本 |
+| POST | /submissions | 创建提交并异步投递 |
+| GET | /submissions | 个人历史，分页；不返回完整代码 |
+| GET | /submissions/{id} | 权限校验、详情与评测结果 |
+| GET | /submissions/{id}/events | 执行事件 |
+| POST | /submissions/{id}/retry | 未完成/系统失败提交重新投递 |
 
-1. 点击「创建任务」→「填入示例」→「创建任务」，页面显示待执行。
-2. 点击「执行任务」，状态变为排队/执行中；页面每 2.5 秒自动轮询当前页排队任务，成功后显示文本统计与任务事件。
-3. 修改名称、查看事件；执行完成后可逻辑删除任务。
-4. 管理员在下方创建普通用户（member），退出登录并切换该账号，展示管理员能看所有任务、普通用户只能看自己的任务。权限校验由后端完成，不依赖前端隐藏按钮。
-5. 页面底部显示最近一次 API 请求的 Request ID、耗时和 HTTP 状态，展示中间件。右上角可打开 Swagger。
+提交体：`{"problem_id":"sum-two","language":"python3","code":"a,b=map(int,input().split());print(a+b)"}`。
+响应包含 `id`、`status`、`dispatch_confirmed`。代码限制 10000 UTF-8 字节且序列化载荷不超过 10000 字符；不接受 NUL、空代码、其他语言或客户端指定所有者。完成态为 `status=succeeded, result.judge.verdict=AC/WA/RE/TLE/OLE`。
 
-前端只有 `app/static/index.html`、`styles.css`、`app.js` 三个文件，通过 `app/main.py` 的 StaticFiles 与后端同源提供服务；不需要单独运行前端服务器，不需要 npm、Vue、React 或 CORS。JWT 仅保存在页面内存，刷新页面或退出后需重新登录；退出不代表服务器撤销 Token。页面展示真实 API 返回的数据，没有伪造成功状态。Worker 未启动时任务可能一直排队，需按前面的启动说明运行 Worker；发布失败时可重新投递。
+## 4. 判题隔离边界
 
-### Swagger 备选实操
+Judge 使用独立本地 HTTP 服务，随机共享 token 鉴权；不在 API/Worker/宿主 Python 中执行用户代码。每个测试用例启动独立容器，禁网、只读根文件系统、非 root (65534)、删除 capabilities、no-new-privileges、128 MiB 内存/交换限制、0.5 CPU、32 PID、64 文件描述符、16 MiB 临时文件系统；每用例墙钟 5 秒（含 Docker 启动），stdout/stderr 合计 64 KiB，最多 10 个用例，失败即停止。正常退出对比去除首尾空白和行尾空格后的输出；系统异常不算 WA。不会向客户端回传隐藏测试输入输出或 stderr。无宿主路径挂载或 Docker socket 挂载。超时/输出超限时尝试终止并清理容器。
 
-1. `POST /api/v1/auth/login`：输入 admin 与你设置的密码，复制响应中的 `access_token`。
-2. 点击 Swagger 右上角 **Authorize**，填入原始 token（无需自行加 Bearer 前缀）。
-3. `POST /api/v1/users`：创建普通用户，例如 `{"username":"alice","password":"Alice_1234","role":"member"}`（演示密码）。
-4. `POST /api/v1/tasks`：提交 `{"title":"文本分析","text":"hello world\nhello"}`，得到任务 ID，状态 `created`。
-5. `POST /api/v1/tasks/{task_id}/run`：返回 202，表示接受执行请求，而非已经成功。Worker 会统计字符数、以空白分隔的词数和行数。
-6. `GET /api/v1/tasks/{task_id}`：最终状态 `succeeded`，结果 `{"characters":17,"words":3,"lines":2}`（示例输入）。
-7. `GET /api/v1/tasks/{task_id}/events`：检查 `created → queued → succeeded` 事件。可以修改标题、查询分页、逻辑删除。
-8. 切换 Alice 的 token，尝试读取 admin 的任务（404）、创建新用户（403）；Alice 可以创建自己的任务。管理员能查看所有任务。
+**安全边界：** Docker 本身不是足够的敌对多租户安全沙箱；当前版本未经过安全审计、没有完整的用户级配额/限流、自动异常容器清理巡检、远程 TLS 或 gVisor/Firecracker。不要用于公共互联网或敌对提交；仅在独立、无敏感资产的开发环境测试。Docker daemon / CLI 故障时可能需人工检查残留 `fba-oj-*` 容器。容器启动开销计入超时，OOM 可能表现为 RE，125–127 退出码可能被归为基础设施异常，当前未单独区分 MLE/CE。不得把这些边界描述为已达到生产级安全或绝对隔离。
 
-真实联调快捷方式：API 与 Worker 都启动后，在第三个终端执行 `python scripts/smoke.py`，输入管理员密码。脚本创建任务、发送、轮询并断言结果；会保留一条测试任务记录。
+## 5. 数据集
 
-### Redis 缓存穿透演示（新增）
+参见 [data/README.md](data/README.md)。默认 8 道自编演示题、25 个用例。推荐 APPS 10,000 道编程题，先导入并用 Docker 判题验证 100 道标准输入输出题，实际导入/通过数量以日志为准。提供本地目录和 HF 流式导入两种方式，以及参考解答验证脚本。数据集及答案均未下载或打包。
 
-只在 `GET /api/v1/tasks/{id}` 使用 Redis，列表、事件查询及写入操作仍直接查库。Broker 使用 Redis DB 0，缓存使用同一实例 DB 1；两个用途分开。真实任务缓存默认 120 秒，空值缓存默认 60 秒，排队中任务不缓存，便于及时看到执行结果。
-
-调用链：`app/api/tasks.py:get` → `app/service/tasks.py:get` → `app/core/cache.py` / `app/crud/tasks.py:get`。
-
-- Redis 未命中才查任务表，存在则缓存 JSON，不存在则缓存字符串 `null` 并返回 404。
-- 命中空值直接返回 404；同一个不存在的 ID 在 TTL 内不再访问任务表（认证、权限仍需要查用户表）。
-- 命中正常数据也检查 owner_id 和 task:all 权限；越权的 404 不会写入空值缓存。
-- 创建、修改、删除、提交执行及 Worker 写入终态后，在数据库事务成功提交后删除对应缓存。Redis 异常时回退数据库，不因缓存故障阻断 CRUD。
-
-实际运行（API 和 Redis 启动即可，不要求 Worker）：
+## 6. 测试与性能实验
 
 ```bash
-python -m scripts.cache_smoke
-```
-
-脚本用管理员账号创建一个测试任务，检查真实 Redis 的 JSON 和 TTL、修改后失效、逻辑删除后连续五次 404 及空值 TTL。只操作该测试任务，不清空 Redis。脚本会留下逻辑删除的测试记录。
-
-也可在 Swagger 重复查询不存在的任务 ID，再执行（替换 999999 为你查询的实际 ID）：
-
-```bash
-docker compose exec redis redis-cli -n 1 GET fba-lite:task:detail:999999
-docker compose exec redis redis-cli -n 1 TTL fba-lite:task:detail:999999
-```
-
-预期第一个输出 `null` 字符串，第二个输出剩余有效秒数（应在 60 秒内，过期返回 -2）。不是 SQL 注入防护；它减少同一不存在 ID 的重复数据库查询，不能防御大量不同随机 ID，也不保证缓存击穿或雪崩防护。
-
-## 4. 接口速查
-
-所有业务接口前缀 `/api/v1`，除登录外均需要 JWT。
-
-| 方法与路径 | 功能 |
-|---|---|
-| POST `/auth/login` | 登录并签发 JWT |
-| GET `/auth/me` | 当前用户、角色及权限 |
-| POST `/users` | 管理员创建用户并分配角色 |
-| POST `/tasks` | 创建任务 |
-| GET `/tasks?offset=0&limit=20` | 分页列表 |
-| GET `/tasks/{id}` | 查询详情 |
-| PUT `/tasks/{id}` | 修改标题 |
-| DELETE `/tasks/{id}` | 逻辑删除（排队中不可删） |
-| POST `/tasks/{id}/run` | 发布后台任务；失败/排队中可再次调用 |
-| GET `/tasks/{id}/events` | 查询任务事件 |
-
-`GET /health` 只检查 HTTP 服务是否存活。
-
-## 5. 测试与验证范围
-
-```bash
-python -m pip install -r requirements-dev.txt
 python -m pytest -q
+node --check app/static/app.js  # 可选，Node.js
+# 仅在本地专用 Docker 环境启用真实判题测试
+RUN_DOCKER_JUDGE_TESTS=1 python -m pytest tests/test_docker_judge.py -q
+# 真实 API -> Broker -> Worker -> Docker -> DB 链路，使用自编 A+B
+python -m scripts.smoke_oj
+# 真实题库参考解答验证（默认 8 道演示题）
+python -m scripts.verify_catalog
 ```
 
-自动测试使用独立临时 SQLite，不会清空你本地的 MySQL。覆盖 JWT 过期/无效、密码哈希、RBAC、跨用户越权、CRUD、事务回滚、中间件、任务发布失败恢复、重复消费及并发条件更新。测试使用替换的发布函数，直接执行 Processor，**不是**真实 Celery/Redis 联调。
+`pytest` 默认使用临时 SQLite、内存 Redis 替身、模拟 Broker 和判题返回值，保留旧后端回归测试；真实 MySQL/Redis/Celery/Docker 联调不能被替代。当前交付测试结果见 `TEST_REPORT.md`。
 
-本版 16 项自动化测试全部通过（原有 10 项 + 新增 6 项 Redis 缓存测试），详见 `TEST_REPORT.md`。缓存测试使用内存 Redis 替身，直接统计任务查询函数调用次数并模拟 TTL。原版浏览器隔离测试通过，前端代码在本版未修改。本次环境没有真实 Redis、Celery、MySQL，依赖 redis 安装未成功；实际联调需在本地运行 `python -m scripts.cache_smoke` 和 `python scripts/smoke.py`。不要把测试替身当成真实服务测试。
-
-## 6. 设计边界（面试时实话实说）
-
-- 为精简而使用 SQLAlchemy 同步 Session + FastAPI `def` 路由（线程池），不照搬原 FBA 的异步 ORM。没有 Alembic，`create_all` 只适用于初次建表。
-- RBAC 为单用户单角色、角色多权限，内置 admin/member 两个角色；没有动态角色编辑、刷新 Token、登出撤销、密码找回。JWT 只包含身份，权限每次从数据库加载。
-- `queued` 表示等待或正在执行，不额外维护易卡死的 `running` 状态。任务 ID 与执行 ID 分离。Worker 允许重复计算，但只允许当前执行 ID 成功写入一次终态与事件，不保证外部副作用 exactly-once。
-- DB 与 Broker 不是同一个事务。先提交 DB 再发消息，发布失败返回 503 并保留 `queued`，允许手动再次调用 run，使用相同执行 ID。数据库暂时不可用时 Celery 有限重试，超过次数可能仍为 queued；本项目未实现 Outbox 或自动补偿扫描。
-- Redis 同时用于 Broker 和任务详情旁路缓存，结果的权威来源仍是数据库。先提交 DB 再删除缓存是最终一致性方案，极端并发读写或 Redis 删除失败可能产生短时旧缓存，由 TTL 限制；未实现严格一致性、延迟双删、分布式锁、布隆过滤器。不同数据库环境不要共用同一个 Redis 缓存 DB。中间件不记录请求体、密码、Token。当前没有生产级限流、HTTPS、密钥轮换或安全审计；仅用于本地学习和作品展示。
-- 项目采用真实文本统计，不是 LLM/Agent 平台。可在未来替换处理函数，但涉及外部副作用时需要额外幂等设计。
-
-## 7. 学习与简历
-
-阅读 `INTERVIEW.md` 的六条核心源码路线及 Redis 缓存补充，自己运行一遍网页 Demo、Swagger 和真实 Worker，然后尝试不看代码新增一个接口。建议把项目称作「参考 FBA 架构实现的异步任务管理后端」，不要称为独立发明 FBA 或已上线的商业项目。
-
-参考来源：[FBA master 的 Service 示例](https://github.com/fastapi-practices/fastapi-best-architecture/blob/master/backend/app/admin/service/dept_service.py)、[CRUD 示例](https://github.com/fastapi-practices/fastapi-best-architecture/blob/master/backend/app/admin/crud/crud_dept.py)、[Celery 官方任务文档](https://docs.celeryq.dev/en/stable/userguide/tasks.html)。本项目代码为独立的教学实现。
+性能测试详情见 [BENCHMARK_OJ_GUIDE.md](BENCHMARK_OJ_GUIDE.md)，本地 Codex 执行任务见 [CODEX_OJ_TASK.md](CODEX_OJ_TASK.md)。旧文本任务原始实验材料保存在 `docs/history/`，不是新版 OJ 实验数据。请勿直接使用历史百分比作为 OJ 成果。

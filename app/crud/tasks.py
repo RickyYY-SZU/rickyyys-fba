@@ -40,3 +40,10 @@ def change(db: Session, task_id: int, *, expected_status: str | None = None,
         stmt = stmt.where(Task.dispatch_id == expected_dispatch)
     result = db.execute(stmt.values(**values).execution_options(synchronize_session=False))
     return result.rowcount == 1
+
+
+def list_submissions(db: Session, owner_id: int, offset: int, limit: int):
+    from app.oj_catalog import PREFIX
+    stmt = select(Task).where(Task.deleted.is_(False), Task.owner_id == owner_id,
+                              Task.text.startswith(PREFIX, autoescape=True))
+    return db.scalars(stmt.order_by(Task.id.desc()).offset(offset).limit(limit)).all()

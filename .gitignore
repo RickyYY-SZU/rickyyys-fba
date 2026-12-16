@@ -19,3 +19,7 @@ logs/
 .vscode/
 .DS_Store
 Thumbs.db
+data/raw/
+data/apps_problems.json
+results/
+data/apps_*.json
